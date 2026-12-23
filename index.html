@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Balloon Pop</title>
+<meta name="claude:search" content="Balloon Pop is a colorful balloon-shooting game for toddlers. Tap a balloon and a star cannon pops it while a voice says the color in English. There is no timer and no way to lose.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@700&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light; --sky: #7fd3ff; --ink: #23406b;
+    box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--sky);
+    font-family: Fredoka, "Comic Sans MS", "Chalkboard SE", system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #start { position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 32px; background: var(--sky); color: var(--ink); text-align: center; }
+  h1 { font-size: clamp(44px, 11vw, 96px); }
+  button { width: 180px; height: 180px; border-radius: 50%; border: 10px solid #fff; background: #ff4d6d;
+    color: #fff; font-size: 76px; cursor: pointer; animation: grow 0.9s infinite alternate; }
+  @keyframes grow { to { transform: scale(1.12); } }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="start">
+  <h1>Balloon Pop 🎈</h1>
+  <button id="play" aria-label="Play">▶</button>
+</div>
+
+<script>
+// ===== SETTINGS: try changing these! =====
+const COLORS = [["Red","#ff4d4d"], ["Blue","#3d8bff"], ["Green","#2fbf55"], ["Yellow","#ffd21f"],
+                ["Pink","#ff6fc0"], ["Purple","#9b5cf6"], ["Orange","#ff922b"]];
+const HOW_MANY = 5;       // balloons on a big screen
+const SPEED = 1;          // 1 = slow, 2 = faster
+const PRAISE_EVERY = 5;   // "Great job!" after this many pops
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let W, H, R;              // screen width, height, balloon size
+let balloons = [], stars = [], bits = [], words = [];
+let popped = 0, aim = -Math.PI / 2, playing = false, audio, last = 0;
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const count = () => W < 600 ? 3 : HOW_MANY;
+
+function newBalloon(i, y = H + R * 1.3 + rand(0, R)) {
+  const [name, color] = COLORS[Math.floor(Math.random() * COLORS.length)];
+  const home = (i + 0.5) * W / count();   // each balloon has its own lane
+  return { name, color, home, x: home, y, speed: rand(0.06, 0.09), phase: rand(0, 6) };
+}
+
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * d; canvas.height = H * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  R = Math.max(50, Math.min(W, H) * 0.12);
+  if (balloons.length !== count())
+    balloons = Array.from({ length: count() }, (_, i) => newBalloon(i, rand(H * 0.25, H * 0.75)));
+  else balloons.forEach((b, i) => b.home = (i + 0.5) * W / count());
+}
+addEventListener("resize", resize);
+resize();
+
+// ===== SOUND AND VOICE =====
+function beep(from, to, time, volume) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), now = audio.currentTime;
+  o.frequency.setValueAtTime(from, now);
+  o.frequency.exponentialRampToValueAtTime(to, now + time);
+  g.gain.setValueAtTime(volume, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + time);
+  o.connect(g); g.connect(audio.destination);
+  o.start(now); o.stop(now + time);
+}
+function say(text, waitTurn) {
+  if (!window.speechSynthesis || (speechSynthesis.speaking && !waitTurn)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-US"; u.rate = 0.85; u.pitch = 1.3;
+  speechSynthesis.speak(u);
+}
+
+// ===== SHOOTING AND POPPING =====
+function shoot(x, y) {
+  let target = null, best = R * 1.8;      // forgiving aim for little fingers
+  for (const b of balloons) {
+    const d = Math.hypot(b.x - x, b.y - y);
+    if (d < best) { best = d; target = b; }
+  }
+  aim = Math.atan2(y - (H - 60), x - W / 2);
+  stars.push({ x: W / 2, y: H - 60, tx: x, ty: y, target });
+  beep(300, 900, 0.12, 0.08);
+}
+
+function burst(x, y, color) {
+  for (let i = 0; i < 24; i++) {
+    const a = rand(0, 6.28), s = rand(80, 420);
+    bits.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, r: rand(5, 11), color: i % 3 ? color : "#fff", life: 1 });
+  }
+}
+
+function pop(b) {
+  const i = balloons.indexOf(b);
+  burst(b.x, b.y, b.color);
+  words.push({ text: b.name + "!", x: b.x, y: Math.max(b.y, R), color: b.color, life: 1.3 });
+  balloons[i] = newBalloon(i);
+  beep(700, 90, 0.16, 0.35);
+  say(b.name);
+  if (++popped % PRAISE_EVERY === 0) {
+    say("Yay! Great job!", true);
+    for (let k = 0; k < 6; k++) burst(rand(0, W), rand(0, H * 0.6), COLORS[k % COLORS.length][1]);
+    words.push({ text: "Great job! ⭐", x: W / 2, y: H / 2, color: "#ff4d6d", life: 2 });
+  }
+}
+
+canvas.addEventListener("pointerdown", e => shoot(e.clientX, e.clientY));
+addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("keydown", e => {        // any key pops too (toddlers love keys)
+  if (!playing || e.repeat) return;
+  const seen = balloons.filter(b => b.y < H);
+  const b = seen[Math.floor(Math.random() * seen.length)];
+  if (b) shoot(b.x, b.y);
+});
+
+document.getElementById("play").onclick = () => {
+  document.getElementById("start").remove();
+  playing = true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (AC) { audio = new AC(); audio.resume(); }
+  say("Pop the balloons!", true);
+};
+
+// ===== MOVING =====
+function update(dt, t) {
+  balloons.forEach((b, i) => {
+    b.y -= b.speed * H * SPEED * dt;
+    b.x = b.home + Math.sin(t + b.phase) * R * 0.2;
+    if (b.y < -R * 2.5) balloons[i] = newBalloon(i);   // floated away, no problem
+  });
+  stars = stars.filter(s => {
+    const alive = balloons.includes(s.target);
+    if (alive) { s.tx = s.target.x; s.ty = s.target.y; }
+    const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy);
+    const step = Math.max(W, H) * 2.5 * dt;
+    if (d <= step) {
+      if (alive) pop(s.target); else burst(s.tx, s.ty, "#ffe14d");
+      return false;
+    }
+    s.x += dx / d * step; s.y += dy / d * step;
+    return true;
+  });
+  for (const p of bits) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 500 * dt; p.life -= dt; }
+  for (const w of words) { w.y -= 40 * dt; w.life -= dt; }
+  bits = bits.filter(p => p.life > 0);
+  words = words.filter(w => w.life > 0);
+}
+
+// ===== DRAWING =====
+function circle(x, y, r, color) {
+  ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+}
+function oval(x, y, rx, ry, color) {
+  ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 7); ctx.fill();
+}
+
+function drawBalloon({ x, y, color }) {
+  ctx.strokeStyle = "#456"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x, y + R * 1.2); ctx.quadraticCurveTo(x + 18, y + R * 1.7, x, y + R * 2.2); ctx.stroke();
+  oval(x, y + R * 1.23, R * 0.14, R * 0.1, color);       // knot
+  oval(x, y, R, R * 1.2, color);                         // balloon
+  oval(x - R * 0.45, y - R * 0.6, R * 0.18, R * 0.28, "rgba(255,255,255,0.55)");
+  circle(x - R * 0.3, y - R * 0.05, R * 0.1, "#222");    // eyes
+  circle(x + R * 0.3, y - R * 0.05, R * 0.1, "#222");
+  ctx.strokeStyle = "#222"; ctx.lineWidth = R * 0.08; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.arc(x, y + R * 0.15, R * 0.32, 0.6, 2.54); ctx.stroke();   // smile
+}
+
+function draw(t) {
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#5cc0ff"); sky.addColorStop(1, "#dcf5ff");
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  circle(W - 70, 75, 42, "#ffe14d");                      // sun
+  for (let i = 0; i < 3; i++) {                           // clouds
+    const x = (t * 14 + i * (W + 200) / 3) % (W + 200) - 120, y = H * (0.14 + i * 0.18);
+    circle(x, y, 28, "#fff"); circle(x + 34, y - 14, 38, "#fff"); circle(x + 70, y, 28, "#fff");
+  }
+  oval(W / 2, H + 40, W * 0.8, 110, "#63cf63");           // grass
+  balloons.forEach(drawBalloon);
+
+  ctx.strokeStyle = "#9b5cf6"; ctx.lineWidth = 42; ctx.lineCap = "round";   // cannon
+  ctx.beginPath(); ctx.moveTo(W / 2, H - 60);
+  ctx.lineTo(W / 2 + Math.cos(aim) * 65, H - 60 + Math.sin(aim) * 65); ctx.stroke();
+  circle(W / 2, H - 60, 38, "#ff4d6d");
+
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.font = "40px sans-serif"; ctx.fillStyle = "#ffd21f";
+  ctx.fillText("⭐", W / 2, H - 60);
+  for (const s of stars) ctx.fillText("⭐", s.x, s.y);
+
+  for (const p of bits) { ctx.globalAlpha = Math.max(p.life, 0); circle(p.x, p.y, p.r, p.color); }
+  ctx.font = `700 ${Math.round(R * 0.8)}px Fredoka, "Comic Sans MS", sans-serif`;
+  ctx.lineWidth = 10; ctx.lineJoin = "round"; ctx.strokeStyle = "#fff";
+  for (const w of words) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, w.life));
+    const half = ctx.measureText(w.text).width / 2 + 8;
+    const x = Math.max(half, Math.min(W - half, w.x));
+    ctx.strokeText(w.text, x, w.y);
+    ctx.fillStyle = w.color; ctx.fillText(w.text, x, w.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function loop(ms) {
+  const dt = Math.min((ms - last) / 1000, 0.05);
+  last = ms;
+  update(dt, ms / 1000);
+  draw(ms / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
